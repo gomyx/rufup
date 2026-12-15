@@ -1,0 +1,4 @@
+[project]
+name = "rufup"
+version = "0.1.0"
+description = "rufup - utm strip for URLs, in Python"
