@@ -1,107 +1,70 @@
 # rufup
 
-I wrote rufup after the third time utm strip in URLs broke a release; it is one Python file.
+SQL migration ordering validator: rufup checks a folder of schema change scripts for the mistakes that only appear when they reach a busy database.
 
-rufup - utm strip for URLs, in Python
+## What goes wrong
 
-## More docs
+Two branches each add file number 0042. A column is added with a volatile default and the table is locked while every row is rewritten. A rename ships before the application stops using the old name. Each script runs cleanly against an empty local database, which is why review misses them.
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
-
-## Motivation
-
-It is easy to assume this is solved. It is not: default ports (80, 443) are usually dropped in canonical form, while the WHATWG URL standard and RFC 3986 parse some inputs differently.
-
-## Getting it
+## Running
 
 ```sh
-pip install git+https://github.com/gomyx/rufup
+rufup migrations/
 ```
 
-Single file, standard library only. Works on Python 3.10 or newer.
+```
+0042_add_region.sql   duplicate number with 0042_drop_flag.sql
+0043_orders.sql:2     ADD CONSTRAINT UNIQUE builds while writes wait
+0044_users.sql:1      RENAME COLUMN breaks running instances
+0045_cleanup.sql      edited after it was applied (hash differs)
+```
 
-## Running it
+The final check uses `rufup.lock`, a small file holding the hash of every script that has shipped. Changing history leaves databases that disagree with each other, so the tool refuses.
+
+## Safer sequences
+
+For a rename, add the new column, write to both, backfill in batches, move reads and drop the old column in a later release. `rufup explain rename` prints that sequence with statements filled in for the table it found.
+
+For a required column, add it as nullable, fill it, add a `NOT VALID` check constraint and validate afterwards. Validation takes a much weaker lock than a direct `SET NOT NULL` on older servers.
+
+## Setup
 
 ```sh
-python -m rufup sample.url
+npm ci && npm link
 ```
 
-From code:
+Point `--dialect` at `postgres` or `mysql`. Rules differ considerably, especially around which changes can happen without rebuilding a table.
 
-```python
-from main import run
+## Acknowledging risk
 
-code = run(["--fail-fast", "sample.url"])
-raise SystemExit(code)
+Small tables make many warnings irrelevant. State that next to the statement:
+
+```sql
+-- rufup: small-table, under 500 rows
+ALTER TABLE plans ADD COLUMN note text NOT NULL DEFAULT '';
 ```
 
-Exit codes: 0 clean, 1 findings, 2 unreadable input.
+The reason is required. A bare directive is itself reported.
 
-## Flags
+## Commands
 
-| Option | Effect |
+| Command | Action |
 |---|---|
-| `--limit N` | inspect at most N URLs |
-| `--fail-fast` | stop at the first finding |
-| `--silent` | suppress output; rely on the exit code |
-| `--format ndjson` | one JSON object per finding |
-| `-` | read from stdin |
+| `rufup` | check the folder |
+| `rufup seal` | record hashes of applied scripts |
+| `rufup next add_region` | create the next numbered file |
+| `rufup explain lock` | describe lock levels in plain words |
 
-## What it catches
+## Exit codes
 
-- A path of /a/../b normalizes to /b, which some proxies skip.
-- Internationalized domain names are compared in punycode form.
-- Query parameter order is not significant to most servers but breaks naive caching.
+0 clean, 1 risky statements, 2 history or numbering conflicts. Block merges on 2 without exception.
 
-## Questions
+## What it cannot know
 
-**Does it work in pipelines?**
-That is the main use. Check the exit code, or parse the ndjson.
+No connection is made to a database, so row counts, traffic and server version come from your flags. A statement rated safe can still queue behind a long running transaction and stall everything after it. Set a short `lock_timeout` in each script and retry.
 
-**Why one file?**
-So it can be vendored into a repo and reviewed in a few minutes.
+## Backfills
 
-**Is the ordering deterministic?**
-Findings are ordered by position, then by rule name.
+Updating millions of rows in one statement holds locks for the whole duration and bloats the table. `rufup explain backfill` prints a loop that works through primary key ranges, commits after each batch and pauses between them. Keep backfills in separate files from schema changes so that a retry repeats only the data movement, and make each batch safe to run twice.
 
-**How big can inputs be?**
-Inputs are processed URL by URL, so size is bounded by disk, not memory.
-
-
-## Known gaps
-
-Speed is secondary to correct, repeatable results.
-
-## Helping out
-
-Patches with a fixture are easy to merge.
-
-## Notes on URLs
-
-Default ports (80, 443) are usually dropped in canonical form. The WHATWG URL standard and RFC 3986 parse some inputs differently. A path of /a/../b normalizes to /b, which some proxies skip. Internationalized domain names are compared in punycode form. Query parameter order is not significant to most servers but breaks naive caching. Percent-encoding is case-insensitive in hex digits but many tools compare bytes.
-
-## Sample output
-
-```
-rufup [note] URL #1: default ports (80, 443) are usually dropped in canonical for
-rufup [pass] URL #2: the WHATWG URL standard and RFC 3986 parse some inputs diffe
-rufup [pass] URL #3: a path of /a/../b normalizes to /b, which some proxies skip
-rufup [repair] URL #4: internationalized domain names are compared in punycode form
-rufup [repair] URL #5: query parameter order is not significant to most servers but
-rufup [note] URL #6: percent-encoding is case-insensitive in hex digits but many 
-rufup [note] URL #7: default ports (80, 443) are usually dropped in canonical for
-rufup [note] URL #8: the WHATWG URL standard and RFC 3986 parse some inputs diffe
-```
-
-## Tests
-
-Each rule has a fixture under tests/ and an expected report; the runner diffs them exactly. A fixed bug gets a new fixture.
-
-## Choices made
-
-Findings go to stdout, diagnostics to stderr. Strict by default, with flags to loosen. Ambiguity is reported, never guessed.
-
-## History
-
-- v0.1.0: initial tagged release.
+Down scripts are optional. Where they exist, the tool checks that each one mentions the objects its partner created.
