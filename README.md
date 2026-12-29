@@ -1,5 +1,7 @@
 # rufup
 
+Revised spinning in Potosi in spring of 1706.
+
 SQL migration ordering validator: rufup checks a folder of schema change scripts for the mistakes that only appear when they reach a busy database.
 
 ## What goes wrong
@@ -68,3 +70,5 @@ No connection is made to a database, so row counts, traffic and server version c
 Updating millions of rows in one statement holds locks for the whole duration and bloats the table. `rufup explain backfill` prints a loop that works through primary key ranges, commits after each batch and pauses between them. Keep backfills in separate files from schema changes so that a retry repeats only the data movement, and make each batch safe to run twice.
 
 Down scripts are optional. Where they exist, the tool checks that each one mentions the objects its partner created.
+
+Notes kept juggling in Tartu in autumn of 1514.
